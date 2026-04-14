@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>IAF — Live Firewall</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+      :root{
+        --allowed-bg: #e9f7ef;
+        --allowed-accent: #28a745;
+        --blocked-bg: #fdecea;
+        --blocked-accent: #d9534f;
+        --suspicious-bg: #fff4e5;
+        --suspicious-accent: #f0ad4e;
+        --muted: #6c757d;
+        --page-bg: #f7f9fb;
+        --card-bg: #fff;
+        --text-color: #222;
+      }
+      body{font-family:Segoe UI,Arial,sans-serif;margin:18px;background:var(--page-bg);color:var(--text-color)}
+      h1{font-size:20px;margin-bottom:6px}
+      #events th,#events td{font-size:13px}
+      tr.packet-row{cursor:pointer}
+      tr.packet-row:hover{background:#f1f6fb}
+      #detail{margin-top:12px;padding:12px;border-radius:6px;border:1px solid rgba(230,238,248,0.6);background:var(--card-bg);white-space:pre-wrap;font-family:Consolas,monospace;font-size:13px;color:var(--text-color)}
+      .status-dot{width:10px;height:10px;border-radius:50%;display:inline-block;margin-right:6px}
+      .status-running{background:var(--allowed-accent)}
+      .status-stopped{background:var(--muted)}
+
+      /* Row decision styles */
+      /* Strong full-row highlights (Wireshark-like) */
+      .row-allowed{border-left:4px solid var(--allowed-accent)}
+      .row-blocked{border-left:4px solid var(--blocked-accent)}
+      .row-suspicious{border-left:4px solid var(--suspicious-accent)}
+
+      /* Apply very light background to cells so highlight covers full row (overrides bootstrap)
+        Use lighter alphas for a subtle, attractive look */
+      .row-allowed td{background:rgba(40,167,69,0.035) !important; color:inherit !important}
+      .row-blocked td{background:rgba(217,83,79,0.035) !important; color:inherit !important}
+      .row-suspicious td{background:rgba(240,173,78,0.045) !important; color:inherit !important}
+
+      /* Ensure table text is readable */
+      .table th, .table td{color:var(--text-color)}
+
+      /* Stronger hover that doesn't wash out row color */
+      .table.table-hover tbody tr:hover td{background:rgba(0,0,0,0.02) !important}
+
+      /* App card and visual polish */
+      .app-card{background:var(--card-bg);border-radius:10px;padding:18px;box-shadow:0 8px 24px rgba(20,40,60,0.06);}
+      .header-row{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+      .summary{margin-top:6px}
+      thead.table-light{background:linear-gradient(180deg,#fbfdff,#eef6fb)}
+      .table thead th{font-weight:600;color:#3b6b8a}
+      .badge-decision{border-radius:0.5rem;box-shadow:0 2px 0 rgba(0,0,0,0.03)}
+      #detail{min-height:200px}
+      .legend-panel{background:linear-gradient(180deg,#fff,#fbfbfc);padding:12px;border-radius:8px;border:1px solid rgba(230,238,248,0.6)}
+
+      /* Decision badge */
+      .badge-decision{font-weight:600;padding:.35em .5em;border-radius:.25rem}
+      .badge-allowed{background:var(--allowed-accent);color:#fff}
+      .badge-blocked{background:var(--blocked-accent);color:#fff}
+      .badge-suspicious{background:var(--suspicious-accent);color:#fff}
+
+      /* Left legend */
+      .legend-dot{width:12px;height:12px;border-radius:3px;display:inline-block;margin-right:6px;vertical-align:middle}
+      .legend-allowed{background:var(--allowed-accent)}
+      .legend-blocked{background:var(--blocked-accent)}
+      .legend-suspicious{background:var(--suspicious-accent)}
+
+      .controls .btn{margin-right:6px}
+      .summary {font-size:13px;color:var(--muted)}
+
+      /* removed theme toggle styles (light UI only) */
+    </style>
+  </head>
+  <body>
+    <div class="app-card">
+      <div class="d-flex align-items-center justify-content-between header-row">
+      <div>
+        <h1>IAF — Live Firewall Events</h1>
+        <div class="summary">Live packet feed — color indicates decision: allowed / blocked / suspicious</div>
+        <div class="mt-1">
+          <small>Summary: </small>
+          <strong id="totalCount">0</strong> total &middot;
+          <span class="text-success"><strong id="allowedCount">0</strong> allowed</span> &middot;
+          <span class="text-warning"><strong id="suspiciousCount">0</strong> suspicious</span> &middot;
+          <span class="text-danger"><strong id="blockedCount">0</strong> blocked</span>
+        </div>
+      </div>
+      <div class="text-end">
+        <div class="mb-1"><span id="snifferStatus" class="me-2"><span class="status-dot status-stopped"></span>Stopped</span></div>
+        <div class="controls">
+          <button id="btnStart" class="btn btn-sm btn-primary">Start Sniffer</button>
+          <button id="btnStop" class="btn btn-sm btn-outline-danger">Stop Sniffer</button>
+          <button id="btnFilterAll" class="btn btn-sm btn-outline-secondary">All</button>
+          <button id="btnFilterAllowed" class="btn btn-sm btn-outline-success">Allowed</button>
+          <button id="btnFilterBlocked" class="btn btn-sm btn-outline-danger">Blocked</button>
+          <button id="btnFilterSusp" class="btn btn-sm btn-outline-warning">Suspicious</button>
+        </div>
+      </div>
+      </div>
+
+      <div class="d-flex gap-3 mt-3">
+      <div style="flex:1">
+        <div class="table-responsive">
+          <table id="events" class="table table-sm table-hover">
+            <thead class="table-light">
+              <tr>
+                <th style="width:160px">Time</th>
+                <th>Source</th>
+                <th>Destination</th>
+                <th style="width:80px">Protocol</th>
+                <th style="width:60px">Length</th>
+                <th style="width:120px">Decision</th>
+                <th>Intent</th>
+                <th>Behavior</th>
+              </tr>
+            </thead>
+            <tbody id="tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div style="width:420px">
+        <div class="mb-2 legend-panel">
+          <strong>Legend</strong>
+          <div class="mt-2">
+            <div><span class="legend-dot legend-allowed"></span> Allowed</div>
+            <div class="mt-1"><span class="legend-dot legend-suspicious"></span> Suspicious</div>
+            <div class="mt-1"><span class="legend-dot legend-blocked"></span> Blocked</div>
+          </div>
+        </div>
+
+        <div id="detail" class="mt-3"><em>Click a row to see JSON details.</em></div>
+      </div>
+      </div>
+    </div>
+
+    <script>
+      const tbody = document.getElementById('tbody');
+      const detail = document.getElementById('detail');
+      const MAX_ROWS = 1000;
+      const snifferStatus = document.getElementById('snifferStatus');
+      const btnStart = document.getElementById('btnStart');
+      const btnAll = document.getElementById('btnFilterAll');
+      const btnAllowed = document.getElementById('btnFilterAllowed');
+      const btnBlocked = document.getElementById('btnFilterBlocked');
+      const btnSusp = document.getElementById('btnFilterSusp');
+      const btnStop = document.getElementById('btnStop');
+
+      // Summary DOM elements (used for real-time increments)
+      const totalCount = document.getElementById('totalCount');
+      const allowedCount = document.getElementById('allowedCount');
+      const blockedCount = document.getElementById('blockedCount');
+      const suspiciousCount = document.getElementById('suspiciousCount');
+      let counts = { total: 0, allowed: 0, blocked: 0, suspicious: 0 };
+
+      function incrementCounters(decision){
+        counts.total += 1;
+        totalCount.textContent = counts.total;
+        if(decision === 'blocked'){
+          counts.blocked += 1; blockedCount.textContent = counts.blocked;
+        }else if(decision === 'suspicious'){
+          counts.suspicious += 1; suspiciousCount.textContent = counts.suspicious;
+        }else if(decision === 'allowed'){
+          counts.allowed += 1; allowedCount.textContent = counts.allowed;
+        }
+      }
+
+      let currentFilter = 'all';
+
+      function setStatus(running){
+        snifferStatus.innerHTML = '';
+        const dot = document.createElement('span');
+        dot.className = 'status-dot ' + (running? 'status-running' : 'status-stopped');
+        snifferStatus.appendChild(dot);
+        snifferStatus.append(' ' + (running? 'Running' : 'Stopped'));
+      }
+
+      async function queryStatus(){
+        try{
+          const res = await fetch('/sniffer/status');
+          const j = await res.json();
+          setStatus(j.running);
+        }catch(e){ console.warn(e); setStatus(false); }
+      }
+
+      btnStart.addEventListener('click', async ()=>{
+        btnStart.disabled = true;
+        try{
+          await fetch('/sniffer/start');
+          await queryStatus();
+        }finally{ btnStart.disabled = false; }
+      });
+
+      btnAll.addEventListener('click', ()=>{ currentFilter='all'; applyFilter(); });
+      btnAllowed.addEventListener('click', ()=>{ currentFilter='allowed'; applyFilter(); });
+      btnBlocked.addEventListener('click', ()=>{ currentFilter='blocked'; applyFilter(); });
+      btnSusp.addEventListener('click', ()=>{ currentFilter='suspicious'; applyFilter(); });
+
+      btnStop.addEventListener('click', async ()=>{
+        btnStop.disabled = true;
+        try{
+          const res = await fetch('/sniffer/stop');
+          const j = await res.json();
+          if(j.stopped){
+            // update status indicator
+            setStatus(false);
+          }else{
+            console.warn('stop returned false');
+          }
+        }catch(e){ console.warn('stop error', e); }
+        finally{ btnStop.disabled = false; }
+      });
+
+      /* Theme removed: light UI only */
+
+      function applyFilter(){
+        for(const tr of tbody.querySelectorAll('tr')){
+          const d = tr.dataset.decision || '';
+          tr.style.display = (currentFilter === 'all' || d === currentFilter) ? '' : 'none';
+        }
+      }
+
+      function normalizeDecision(raw){
+        if(!raw) return 'unknown';
+        const d = String(raw).toLowerCase();
+        if(d.includes('block')) return 'blocked';
+        if(d.includes('allow') || d.includes('pass') || d.includes('accept')) return 'allowed';
+        if(d.includes('suspicious') || d.includes('sus') || d.includes('warn')) return 'suspicious';
+        return 'unknown';
+      }
+
+      function makeDecisionBadge(decision){
+        // decision should be normalized (blocked|allowed|suspicious|unknown)
+        const span = document.createElement('span');
+        span.className = 'badge-decision ' + (decision==='blocked'? 'badge-blocked' : decision==='suspicious'? 'badge-suspicious' : 'badge-allowed');
+        span.textContent = (decision && decision !== 'unknown') ? decision.toUpperCase() : 'UNKNOWN';
+        return span;
+      }
+
+      function addEvent(ev){
+        let obj;
+        try{ obj = JSON.parse(ev.data); }catch(e){ return; }
+
+        const decision = normalizeDecision(obj.decision);
+        const tr = document.createElement('tr');
+        tr.className = 'packet-row ' + (decision==='blocked'? 'row-blocked' : decision==='suspicious'? 'row-suspicious' : 'row-allowed');
+        tr.dataset.decision = decision;
+
+        const timeTd = document.createElement('td');
+        try{ timeTd.textContent = new Date(obj.timestamp*1000).toLocaleString(); }catch(e){ timeTd.textContent = '' }
+
+        const srcTd = document.createElement('td');
+        srcTd.textContent = (obj.src||'') + (obj.sport? ':'+obj.sport : '');
+
+        const dstTd = document.createElement('td');
+        dstTd.textContent = (obj.dst||'') + (obj.dport? ':'+obj.dport : '');
+
+        const protoTd = document.createElement('td'); protoTd.textContent = obj.proto||'';
+        const lenTd = document.createElement('td'); lenTd.textContent = obj.length||'';
+
+        const decisionTd = document.createElement('td');
+        decisionTd.appendChild(makeDecisionBadge(decision));
+
+        const intentTd = document.createElement('td'); intentTd.textContent = obj.intent||'';
+        const behTd = document.createElement('td'); behTd.textContent = obj.behavior||'';
+
+        tr.appendChild(timeTd);
+        tr.appendChild(srcTd);
+        tr.appendChild(dstTd);
+        tr.appendChild(protoTd);
+        tr.appendChild(lenTd);
+        tr.appendChild(decisionTd);
+        tr.appendChild(intentTd);
+        tr.appendChild(behTd);
+
+        tr.addEventListener('click', ()=>{
+          detail.textContent = JSON.stringify(obj, null, 2);
+        });
+
+        tbody.insertBefore(tr, tbody.firstChild);
+        while(tbody.rows.length > MAX_ROWS) tbody.deleteRow(-1);
+
+        // maintain filter
+        applyFilter();
+
+        // update real-time counters
+        incrementCounters(decision);
+      }
+
+      const es = new EventSource('/stream');
+      es.onmessage = addEvent;
+      es.onerror = (e)=>console.error('SSE error', e);
+
+      // initial status check
+      queryStatus();
+      
+      // summary counters and initial sync from server
+      async function updateSummary(){
+        try{
+          const res = await fetch('/summary');
+          const j = await res.json();
+          counts.total = j.total || 0;
+          counts.allowed = j.allowed || 0;
+          counts.blocked = j.blocked || 0;
+          counts.suspicious = j.suspicious || 0;
+          totalCount.textContent = counts.total;
+          allowedCount.textContent = counts.allowed;
+          blockedCount.textContent = counts.blocked;
+          suspiciousCount.textContent = counts.suspicious;
+        }catch(e){ console.warn('summary error', e); }
+      }
+
+      // initial sync, afterwards counters increment via SSE
+      updateSummary();
+    </script>
+  </body>
+</html>
